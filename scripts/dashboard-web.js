@@ -98,14 +98,45 @@ function loadRules(_root) {
   const dir = path.join(root, 'rules'); if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter(d => { try { return fs.statSync(path.join(dir, d)).isDirectory(); } catch { return false; } }).sort().map(l => ({ l, f: fs.readdirSync(path.join(dir, l)).filter(f => f.endsWith('.md')).sort().map(f => f.replace('.md', '')) }));
 }
-function loadMcps(_root) {
-  const root = _root || ROOT;
-  const r = [];
-  const m = path.join(root, '.mcp.json');
-  if (fs.existsSync(m)) { try { const d = JSON.parse(fs.readFileSync(m, 'utf8')); r.push({ f: '.mcp.json', s: Object.entries(d.mcpServers || {}).map(([k, v]) => ({ n: k, cmd: typeof v === 'object' ? (v.command || v.url || '') : String(v), args: v.args || [], env: v.env ? Object.keys(v.env).reduce((a,k)=>{a[k]='••••••'; return a;}, {}) : {}, type: v.type || 'stdio' })) }); } catch (e) { console.error('[ECC] Failed to parse .mcp.json:', e.message); } }
+function summarizeMcp(name, config) {
+  const server = typeof config === 'string' ? { url: config } : config || {};
+  let cmd = '';
+  if (typeof server.command === 'string') {
+    // The executable name is enough for the inventory. Never publish a shell command line.
+    const executable = path.win32.basename(server.command);
+    cmd = /^[A-Za-z0-9._+-]+$/.test(executable) ? executable : '(configured command)';
+  } else if (typeof server.url === 'string') {
+    let endpoint;
+    try { endpoint = new URL(server.url); } catch { /* Unrecognized endpoint. */ }
+    cmd = endpoint && ['https:', 'http:'].includes(endpoint.protocol) ? endpoint.origin : '(configured endpoint)';
+  }
+  return {
+    n: name,
+    cmd,
+    // Positional arguments and HTTP headers can carry credentials without a recognizable prefix.
+    args: Array.isArray(server.args) ? server.args.map(() => '••••••') : [],
+    env: Object.fromEntries(Object.keys(server.env || {}).map(key => [key, '••••••'])),
+    type: typeof server.type === 'string' ? server.type : 'stdio',
+  };
+}
+
+function loadMcps(root = ROOT) {
   const dir = path.join(root, 'mcp-configs');
-  if (fs.existsSync(dir)) { for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.json'))) { try { const d = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); r.push({ f, s: Object.entries(d.mcpServers || {}).map(([k, v]) => ({ n: k, cmd: typeof v === 'object' ? (v.command || v.url || '') : String(v), args: v.args || [], env: v.env ? Object.keys(v.env).reduce((a,k)=>{a[k]='••••••'; return a;}, {}) : {}, type: v.type || 'stdio' })) }); } catch (e) { console.error('[ECC] Failed to parse mcp-configs/' + f + ':', e.message); } } }
-  return r;
+  const configs = [path.join(root, '.mcp.json')];
+  if (fs.existsSync(dir)) {
+    configs.push(...fs.readdirSync(dir).filter(name => name.endsWith('.json')).map(name => path.join(dir, name)));
+  }
+  const result = [];
+  for (const file of configs) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      result.push({ f: path.basename(file), s: Object.entries(data.mcpServers || {}).map(([k, v]) => summarizeMcp(k, v)) });
+    } catch {
+      console.error('[ECC] Failed to parse ' + path.basename(file));
+    }
+  }
+  return result;
 }
 function loadPostToolUseChildren(root) {
   if (path.resolve(root) !== ROOT) return [];
@@ -537,6 +568,14 @@ function applyLang() {
 })();
 
 document.addEventListener('click', (e) => {
+  const card = e.target.closest('[data-route]');
+  if (card) {
+    location.hash = card.dataset.route;
+    if (card.classList.contains('si')) {
+      document.getElementById('suggest').classList.remove('show');
+      document.getElementById('search').blur();
+    }
+  }
   if (!e.target.closest('.lang-wrap')) document.getElementById('lang-drop').classList.remove('show');
   if (!e.target.closest('.search')) document.getElementById('suggest').classList.remove('show');
 });
@@ -615,15 +654,15 @@ function renderAgents(list) {
   el.innerHTML = '<div class="filters" id="af">'+cats.map((c,i)=>'<button'+(i===0?' class="active"':'')+' onclick="filterAgents(\\''+c+'\\',this)">'+lbls[i]+'</button>').join('')+
     '</div><div class="grid" id="ag">'+
     list.map((a,i)=>{const m=(a.m||'').toLowerCase(),bd=m.includes('opus')?'opus':m.includes('sonnet')?'sonnet':m.includes('haiku')?'haiku':'';const tag=aType(a.n),ic=tag==='reviewer'?0:tag==='builder'?1:tag==='architect'?2:tag==='security'?3:4;
-    return '<div class="card" data-tag="'+tag+'" data-model="'+a.m+'" onclick="location.hash=\\'#/agents/'+encodeURIComponent(a.n)+'\\'">'+
-      '<div class="top"><div class="il"><div class="ic '+iBg(ic)+'">'+ICONS[ic]+'</div><span class="nm">'+esc(a.n)+'</span></div>'+(bd?'<span class="bd '+bd+'">'+a.m+'</span>':'')+'</div>'+
+    return '<div class="card" data-tag="'+tag+'" data-model="'+esc(a.m)+'" data-route="#/agents/'+encodeURIComponent(a.n)+'">'+
+      '<div class="top"><div class="il"><div class="ic '+iBg(ic)+'">'+ICONS[ic]+'</div><span class="nm">'+esc(a.n)+'</span></div>'+(bd?'<span class="bd '+bd+'">'+esc(a.m)+'</span>':'')+'</div>'+
       '<div class="desc">'+esc(a.d.slice(0,150))+'</div>'+
       '<div class="tags">'+a.t.slice(0,5).map(t=>'<span class="t">'+esc(t)+'</span>').join('')+'</div><span class="ar"></span></div>';}).join('')+'</div>';
 }
 function renderSkills(list) {
   const el = document.getElementById('panel-skills'); if (!el) return;
   el.innerHTML = '<div class="filters" id="sf">'+['all','sec','test','pattern','design','research','data','agent','devops'].map((c,i)=>'<button'+(i===0?' class="active"':'')+' onclick="filterSkills(\\''+c+'\\',this)">'+[t('all'),' '+t('security'),' '+t('testing'),' '+t('patterns'),' '+t('design'),' '+t('research'),' '+t('data'),' '+t('agent'),' '+t('devops')][i]+'</button>').join('')+
-    '</div><div class="grid" id="sg">'+list.map((s,i)=>'<div class="card" onclick="location.hash=\\'#/skills/'+encodeURIComponent(s.n)+'\\'">'+
+    '</div><div class="grid" id="sg">'+list.map((s,i)=>'<div class="card" data-route="#/skills/'+encodeURIComponent(s.n)+'">'+
       '<div class="top"><div class="il"><div class="ic '+iBg(i%6)+'">'+ICONS[i%6]+'</div><span class="nm">'+esc(s.n)+'</span></div></div>'+
       '<div class="desc">'+esc(s.d||'—')+'</div><span class="ar"></span></div>').join('')+'</div>';
 }
@@ -703,7 +742,7 @@ function renderHooks(list) {
   el.innerHTML = '';
   el.appendChild(wrap);
 }
-function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
 // Detail Pages
 function renderPage(type, name) {
@@ -713,7 +752,7 @@ function renderPage(type, name) {
   if (type === 'agents') {
     const a = AGENTS.find(x=>x.n===name); if (!a) { app.innerHTML='<div class="empty"><h3>Agent not found</h3></div>'; return; }
     const m=(a.m||'').toLowerCase(),bd=m.includes('opus')?'opus':m.includes('sonnet')?'sonnet':m.includes('haiku')?'haiku':'';
-    html='<div class="page"><button class="back" onclick="location.hash=\\'\\'">← '+t('agents')+'</button><h2>'+esc(a.n)+'</h2><div class="sub">'+(bd?'<span class="bd '+bd+'" style="display:inline-block;margin-right:6px">'+a.m+'</span>':'')+a.t.length+' tools</div>'+
+    html='<div class="page"><button class="back" onclick="location.hash=\\'\\'">← '+t('agents')+'</button><h2>'+esc(a.n)+'</h2><div class="sub">'+(bd?'<span class="bd '+bd+'" style="display:inline-block;margin-right:6px">'+esc(a.m)+'</span>':'')+a.t.length+' tools</div>'+
       '<div class="sec"><h3>'+t('description')+'</h3><p>'+esc(a.d)+'</p></div>'+(a.t.length?'<div class="sec"><h3>'+t('tools')+'</h3>'+a.t.map(t=>'<span class="tt">'+esc(t)+'</span>').join('')+'</div>':'')+
       (a.b?'<div class="sec"><h3>'+t('details')+'</h3><pre class="pb">'+esc(a.b)+'</pre></div>':'')+'</div>';
   } else if (type === 'skills') {
@@ -732,7 +771,7 @@ function renderPage(type, name) {
   } else if (type === 'mcps') {
     const m=MCPS.find(x=>x.f===name); if(!m){app.innerHTML='<div class="empty"><h3>MCP config not found</h3></div>';return;}
     html='<div class="page"><button class="back" onclick="location.hash=\\'\\'">← '+t('mcps')+'</button><h2>'+esc(m.f)+'</h2><div class="sub">'+m.s.length+' '+t('servers')+'</div>'+
-      '<div class="svr-list">'+m.s.map(s=>'<div class="svr-it"><div class="svr-n">'+esc(s.n)+'</div><div class="svr-cmd">'+esc(s.cmd||'')+(s.args&&s.args.length?' '+s.args.join(' '):'')+'</div>'+
+      '<div class="svr-list">'+m.s.map(s=>'<div class="svr-it"><div class="svr-n">'+esc(s.n)+'</div><div class="svr-cmd">'+esc(s.cmd||'')+(s.args&&s.args.length?' '+esc(s.args.join(' ')):'')+'</div>'+
       '<div class="svr-tags">'+(s.type?'<span class="stg">'+esc(s.type)+'</span>':'')+(s.env&&Object.keys(s.env).length?Object.entries(s.env).map(([k,v])=>'<span class="stg">'+esc(k)+'='+esc(v)+'</span>').join(''):'')+'</div></div>').join('')+'</div></div>';
   } else if (type === 'hooks') {
     const h=HOOKS.find(x=>x.id===name); if(!h){app.innerHTML='<div class="empty"><h3>Hook not found</h3></div>';return;}
@@ -791,7 +830,7 @@ function showSuggestions() {
   results.forEach(r=>{if(!groups[r.t])groups[r.t]=[];groups[r.t].push(r);});
   sug.innerHTML = Object.entries(groups).map(([type,items]) =>
     '<div class="sg"><div class="sg-label">'+(type==='agents'?' '+t('agents'):type==='skills'?' '+t('skills'):' '+t('commands'))+'</div>'+
-    items.map(r=>'<div class="si" onclick="location.hash=\\'#/'+r.t+'/'+encodeURIComponent(r.n)+'\\';document.getElementById(\\'suggest\\').classList.remove(\\'show\\');document.getElementById(\\'search\\').blur()">'+
+    items.map(r=>'<div class="si" data-route="#/'+r.t+'/'+encodeURIComponent(r.n)+'">'+
       '<span class="ic '+r.ic+'">'+r.e+'</span><span class="sn">'+esc(r.n)+'</span><span class="sd">'+esc(r.d)+'</span></div>').join('')+'</div>'
   ).join('');
   sug.classList.add('show'); suggIdx = -1;

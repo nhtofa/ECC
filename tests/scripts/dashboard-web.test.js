@@ -612,7 +612,7 @@ test('loadMcps loads .mcp.json config', () => {
   assert.strictEqual(mcps[0].s.length, 1);
   assert.strictEqual(mcps[0].s[0].n, 'test-server');
   assert.strictEqual(mcps[0].s[0].cmd, 'node');
-  assert.deepStrictEqual(mcps[0].s[0].args, ['server.js']);
+  assert.deepStrictEqual(mcps[0].s[0].args, ['••••••']);
   assert.strictEqual(mcps[0].s[0].type, 'stdio');
   // Env vars should be masked
   assert.strictEqual(mcps[0].s[0].env.SECRET, '••••••');
@@ -664,14 +664,15 @@ test('loadMcps handles url-based MCP servers', () => {
   writeFile(testRoot, '.mcp.json', JSON.stringify({
     mcpServers: {
       'remote-server': {
-        url: 'https://example.com/mcp',
+        url: 'https://example.com/mcp?session=fixture-value',
         type: 'sse',
       },
     },
   }));
 
   const mcps = loadMcps(testRoot);
-  assert.strictEqual(mcps[0].s[0].cmd, 'https://example.com/mcp');
+  assert.strictEqual(mcps[0].s[0].cmd, 'https://example.com');
+  assert.ok(!JSON.stringify(mcps).includes('fixture-value'));
   assert.strictEqual(mcps[0].s[0].type, 'sse');
   cleanup(testRoot);
 });
