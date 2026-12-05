@@ -127,6 +127,12 @@ function main() {
       const packOutput = JSON.parse(result.stdout)
       const packEntry = getNpmPackEntry(packOutput, packageJson.name)
       const packagedPaths = new Set(packEntry?.files?.map((file) => file.path) ?? [])
+      for (const name of ["README.md", "package.json", "package-lock.json"]) {
+        assert.ok(packagedPaths.has("mcp-configs/locked-clients/" + name), "missing locked MCP client file: " + name)
+      }
+      assert.ok(![...packagedPaths].some((item) => item.startsWith("mcp-configs/locked-clients/node_modules/")),
+        "local MCP installations must stay out of the published package")
+
 
       assert.ok(
         packagedPaths.has(".opencode/dist/index.js"),
