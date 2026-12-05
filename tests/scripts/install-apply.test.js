@@ -440,6 +440,9 @@ function runTests() {
       assert.ok(fs.existsSync(path.join(homeDir, '.qwen', 'commands', 'plan.md')));
       assert.ok(fs.existsSync(path.join(homeDir, '.qwen', 'skills', 'tdd-workflow', 'SKILL.md')));
       assert.ok(fs.existsSync(path.join(homeDir, '.qwen', 'mcp-configs', 'mcp-servers.json')));
+      const lockedClients = path.join(homeDir, '.qwen', 'mcp-configs', 'locked-clients');
+      assert.ok(fs.existsSync(path.join(lockedClients, 'package-lock.json')));
+      assert.ok(!fs.existsSync(path.join(lockedClients, 'node_modules')));
       assert.ok(!fs.existsSync(path.join(homeDir, '.qwen', 'hooks')));
 
       const statePath = path.join(homeDir, '.qwen', 'ecc-install-state.json');

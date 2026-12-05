@@ -192,7 +192,7 @@ module.exports = createInstallTargetAdapter({
         ]);
       }
 
-      if (sourceRelativePath === 'mcp-configs') {
+      if (sourceRelativePath === 'mcp-configs' || sourceRelativePath === 'mcp-configs/mcp-servers.json') {
         const operations = [
           adapter.createScaffoldOperation(module.id, sourceRelativePath, planningInput),
         ];

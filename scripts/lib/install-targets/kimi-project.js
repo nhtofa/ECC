@@ -94,7 +94,7 @@ module.exports = createInstallTargetAdapter({
             })];
           }
 
-          if (sourceRelativePath === 'mcp-configs') {
+          if (sourceRelativePath === 'mcp-configs' || sourceRelativePath === 'mcp-configs/mcp-servers.json') {
             const mcpMergeOperation = createMcpMergeOperation(module.id, input.repoRoot, targetRoot);
             return [
               adapter.createScaffoldOperation(module.id, sourceRelativePath, planningInput),
