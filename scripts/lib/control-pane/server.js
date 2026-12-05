@@ -30,6 +30,7 @@ async function withStateStore(stateDbPath, fn) {
 // loopback server shares one hardened implementation; re-exported below to
 // keep this module's public API stable.
 const {
+  loopbackHost,
   buildAllowedHostnames,
   isAllowedHostHeader,
   isAllowedOrigin
@@ -65,7 +66,7 @@ function pathValueAfter(args, name) {
 function parseArgs(argv) {
   const args = argv.slice(2);
   const help = args.includes('--help') || args.includes('-h');
-  const host = valueAfter(args, '--host') || '127.0.0.1';
+  const host = loopbackHost(valueAfter(args, '--host') || '127.0.0.1');
   const portValue = valueAfter(args, '--port') || '8765';
   const port = Number.parseInt(portValue, 10);
   if (!Number.isFinite(port) || port < 0 || port > 65535) {
@@ -174,7 +175,7 @@ function runAction(action, options = {}) {
 
 function createControlPaneServer(options = {}) {
   const repoRoot = path.resolve(options.repoRoot || path.join(__dirname, '..', '..', '..'));
-  const host = options.host || '127.0.0.1';
+  const host = loopbackHost(options.host || '127.0.0.1');
   const port = options.port === null || options.port === undefined ? 8765 : options.port;
   const allowActions = options.allowActions !== false;
   const resolvedConfig = resolveControlPaneConfig({
@@ -211,12 +212,12 @@ function createControlPaneServer(options = {}) {
         sendJson(res, 421, { ok: false, error: 'Misdirected request' });
         return;
       }
-      if (!isAllowedOrigin(req.headers.origin, allowedHostnames)) {
+      if (!isAllowedOrigin(req.headers.origin, allowedHostnames, req.headers.host)) {
         sendJson(res, 403, { ok: false, error: 'Forbidden origin' });
         return;
       }
 
-      const requestUrl = new URL(req.url, `http://${host}:${port || 0}`);
+      const requestUrl = new URL(req.url, `http://${req.headers.host}`);
 
       if (req.method === 'GET' && requestUrl.pathname === '/') {
         sendText(res, 200, renderControlPaneHtml(), 'text/html; charset=utf-8');

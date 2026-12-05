@@ -1,0 +1,13 @@
+{
+  "name": "ecc-local-mcp-clients",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/server-memory": "2.2.2",
+    "@modelcontextprotocol/server-sequential-thinking": "2.2.0",
+    "@playwright/mcp": "0.0.86",
+    "@upstash/context7-mcp": "4.9.4",
+    "chrome-devtools-mcp": "1.15.0",
+    "mcp-remote": "0.17.4"
+  }
+}

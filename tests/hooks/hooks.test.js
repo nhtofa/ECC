@@ -3539,8 +3539,8 @@ async function runTests() {
       const projectDir = createTestDir();
       const observePath = path.join(__dirname, '..', '..', 'skills', 'continuous-learning-v2', 'hooks', 'observe.sh');
       const payload = JSON.stringify({
-        tool_name: 'Bash',
-        tool_input: { command: 'echo hello' },
+        tool_name: 'Read',
+        tool_input: { file_path: 'README.md' },
         tool_response: null,
         tool_output: 'legacy output',
         session_id: 'session-123',
@@ -3553,6 +3553,7 @@ async function runTests() {
           ['post'],
           payload,
           {
+            ECC_OBSERVE_CONTENT: '1',
             HOME: homeDir,
             USERPROFILE: homeDir,
             CLAUDE_PROJECT_DIR: projectDir

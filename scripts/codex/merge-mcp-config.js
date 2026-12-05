@@ -10,15 +10,13 @@
  *   - Log warnings when an existing server's config differs from the ECC recommendation.
  *   - With --update-mcp, also replace existing ECC-managed servers.
  *
- * Uses the repo's package-manager abstraction (scripts/lib/package-manager.js)
- * so MCP launcher commands respect the user's configured package manager.
+ * Requires the provisioned MCP client on PATH (mcp-configs/locked-clients).
  *
  * Usage:
  *   node merge-mcp-config.js <config.toml> [--dry-run] [--update-mcp]
  */
 
 const fs = require('fs');
-const path = require('path');
 const { parseDisabledMcpServers } = require('../lib/mcp-config');
 
 let TOML;
@@ -31,62 +29,6 @@ try {
 }
 
 // ---------------------------------------------------------------------------
-// Package manager detection
-// ---------------------------------------------------------------------------
-
-let pmConfig;
-try {
-  const { getPackageManager } = require(path.join(__dirname, '..', 'lib', 'package-manager.js'));
-  pmConfig = getPackageManager();
-} catch {
-  // Fallback: if package-manager.js isn't available, default to npx
-  pmConfig = { name: 'npm', config: { name: 'npm', execCmd: 'npx' } };
-}
-
-// Yarn 1.x doesn't support `yarn dlx` — fall back to npx for classic Yarn.
-let resolvedExecCmd = pmConfig.config.execCmd;
-if (pmConfig.name === 'yarn' && resolvedExecCmd === 'yarn dlx') {
-  try {
-    const { execFileSync } = require('child_process');
-    const ver = execFileSync('yarn', ['--version'], { encoding: 'utf8', timeout: 5000 }).trim();
-    if (ver.startsWith('1.')) {
-      resolvedExecCmd = 'npx';
-    }
-  } catch {
-    // Can't detect version — keep yarn dlx and let it fail visibly
-  }
-}
-
-const PM_NAME = pmConfig.config.name || pmConfig.name;
-const PM_EXEC = resolvedExecCmd; // e.g. "pnpm dlx", "npx", "bunx", "yarn dlx"
-const PM_EXEC_PARTS = PM_EXEC.split(/\s+/); // ["pnpm", "dlx"] or ["npx"] or ["bunx"]
-
-// ---------------------------------------------------------------------------
-// ECC-recommended MCP servers
-// ---------------------------------------------------------------------------
-
-/**
- * Build a server spec with the detected package manager.
- * Returns { fields, toml } where fields is for drift detection and
- * toml is the raw text appended to the file.
- *
- * Codex's [mcp_servers.*] TOML schema is stdio-only (command/args) —
- * never emit a `url` key here. The http/url form is valid only for
- * Claude Code's .mcp.json (#2224).
- */
-function dlxServer(name, pkg, extraFields, extraToml) {
-  const args = [...PM_EXEC_PARTS.slice(1), pkg];
-  const fields = { command: PM_EXEC_PARTS[0], args, ...extraFields };
-  const argsStr = JSON.stringify(args).replace(/,/g, ', ');
-  let toml = `[mcp_servers.${name}]\ncommand = "${PM_EXEC_PARTS[0]}"\nargs = ${argsStr}`;
-  if (extraToml) toml += '\n' + extraToml;
-  return { fields, toml };
-}
-
-/** Each entry: key = section name under mcp_servers, value = { toml, fields } */
-const DEFAULT_MCP_STARTUP_TIMEOUT_SEC = 30;
-const DEFAULT_MCP_STARTUP_TIMEOUT_TOML = `startup_timeout_sec = ${DEFAULT_MCP_STARTUP_TIMEOUT_SEC}`;
-
 // Current default connector set (docs/MCP-CONNECTOR-POLICY.md): exactly one
 // connector. The former defaults (supabase, playwright, context7, exa,
 // github, memory, sequential-thinking) were retired in the June 2026 audit
@@ -94,7 +36,10 @@ const DEFAULT_MCP_STARTUP_TIMEOUT_TOML = `startup_timeout_sec = ${DEFAULT_MCP_ST
 // mcp-configs/mcp-servers.json. Existing user-managed entries are never
 // touched by the merge (add-only), except the known-invalid repair below.
 const ECC_SERVERS = {
-  'chrome-devtools': dlxServer('chrome-devtools', 'chrome-devtools-mcp@latest', { startup_timeout_sec: DEFAULT_MCP_STARTUP_TIMEOUT_SEC }, DEFAULT_MCP_STARTUP_TIMEOUT_TOML)
+  'chrome-devtools': {
+    fields: { command: 'chrome-devtools-mcp', startup_timeout_sec: 30 },
+    toml: '[mcp_servers.chrome-devtools]\ncommand = "chrome-devtools-mcp"\nstartup_timeout_sec = 30'
+  }
 };
 
 // ECC <= 2.0.0 emitted [mcp_servers.exa] with a `url` key. Codex rejects
@@ -221,7 +166,7 @@ function main() {
     process.exit(1);
   }
 
-  log(`Package manager: ${PM_NAME} (exec: ${PM_EXEC})`);
+  log('MCP client provisioning: mcp-configs/locked-clients');
   if (disabledServers.size > 0) {
     log(`Disabled via ECC_DISABLED_MCPS: ${[...disabledServers].join(', ')}`);
   }

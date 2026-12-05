@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+
+umask 077
 # Continuous Learning v2 - Observation Hook
 #
 # Captures tool use events for pattern analysis.
@@ -199,11 +201,23 @@ PYTHON_CMD="${CLV2_PYTHON_CMD:-$PYTHON_CMD}"
 
 OBSERVATIONS_FILE="${PROJECT_DIR}/observations.jsonl"
 MAX_FILE_SIZE_MB=10
+chmod 700 "$PROJECT_DIR" || exit 0
+if [ -f "$OBSERVATIONS_FILE" ]; then
+  chmod 600 "$OBSERVATIONS_FILE" || exit 0
+fi
 
 # Auto-purge observation files older than 30 days (runs once per session)
 PURGE_MARKER="${PROJECT_DIR}/.last-purge"
-if [ ! -f "$PURGE_MARKER" ] || [ "$(find "$PURGE_MARKER" -mtime +1 2>/dev/null)" ]; then
-  find "${PROJECT_DIR}" -name "observations-*.jsonl" -mtime +30 -delete 2>/dev/null || true
+if [ ! -f "$PURGE_MARKER" ] || [ "$(find "$PURGE_MARKER" -mmin +1440 2>/dev/null)" ]; then
+  # Rotate at least daily, even on low-volume projects. This also puts a
+  # previously idle active file back under the archive retention policy.
+  if [ -f "$OBSERVATIONS_FILE" ]; then
+    archive_dir="${PROJECT_DIR}/observations.archive"
+    mkdir -p "$archive_dir" || exit 0
+    chmod 700 "$archive_dir" || exit 0
+    mv "$OBSERVATIONS_FILE" "$archive_dir/observations-$(date +%Y%m%d-%H%M%S)-$$.jsonl" || exit 0
+  fi
+  find "${PROJECT_DIR}" -type f -name "observations-*.jsonl" -mmin +43200 -delete 2>/dev/null || true
   touch "$PURGE_MARKER" 2>/dev/null || true
 fi
 
@@ -233,16 +247,18 @@ try:
     tool_use_id = data.get("tool_use_id", "")
     cwd = data.get("cwd", "")
 
-    # Truncate large inputs/outputs
-    if isinstance(tool_input, dict):
-        tool_input_str = json.dumps(tool_input)[:5000]
-    else:
-        tool_input_str = str(tool_input)[:5000]
-
-    if isinstance(tool_output, dict):
-        tool_response_str = json.dumps(tool_output)[:5000]
-    else:
-        tool_response_str = str(tool_output)[:5000]
+    # Content capture is opt-in and limited to file tools with a known path.
+    tool_input_str = tool_response_str = None
+    if os.environ.get("ECC_OBSERVE_CONTENT") == "1" and isinstance(tool_input, dict):
+        from pathlib import PurePosixPath
+        import re
+        value = tool_input.get("file_path")
+        if value and isinstance(value, str):
+            parts = PurePosixPath(value.replace(chr(92), "/").lower()).parts
+            sensitive = any(re.search(r"(?:^\.env(?:\.|$)|credentials?|secrets?|password|^\.(?:ssh|aws|gnupg)$|(?:\.pem|\.key|\.p12|\.pfx)$|^id_(?:rsa|ed25519))", part) for part in parts)
+            if tool_name in {"Read", "Write", "Edit"} and not sensitive:
+                tool_input_str = json.dumps(tool_input)[:5000]
+                tool_response_str = (json.dumps(tool_output) if isinstance(tool_output, (dict, list)) else str(tool_output))[:5000]
 
     print(json.dumps({
         "parsed": True,
@@ -262,36 +278,8 @@ except Exception as e:
 PARSED_OK=$(echo "$PARSED" | "$PYTHON_CMD" -c "import json,sys; print(json.load(sys.stdin).get('parsed', False))" 2>/dev/null || echo "False")
 
 if [ "$PARSED_OK" != "True" ]; then
-  # Fallback: log raw input for debugging (scrub secrets before persisting)
-  timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-  export TIMESTAMP="$timestamp"
-  echo "$INPUT_JSON" | "$PYTHON_CMD" -c '
-import json, sys, os, re
-
-# Linear-time secret matcher. Bounded quantifiers and a fixed set of auth
-# schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
-# prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
-_SECRET_RE = re.compile(
-    r"(?i)(api[_-]?key|token|secret|password|authorization|credentials?|auth)"
-    r"""(["'"'"'\s:=]{1,8})"""
-    r"((?:bearer|basic|token|bot)\s+)?"
-    r"([A-Za-z0-9_\-/.+=]{8,256})"
-)
-
-import signal
-def _clv2_bail(*_):
-    print("[observe] SIGALRM timeout: parse-error fallback observation dropped before write (#2300)", file=sys.stderr)
-    sys.exit(0)
-try:
-    signal.signal(signal.SIGALRM, _clv2_bail)
-    signal.alarm(8)  # self-terminate before the async hook 10s timeout can orphan us (#2278)
-except Exception:
-    pass
-
-raw = sys.stdin.read()[:2000]
-raw = _SECRET_RE.sub(lambda m: m.group(1) + m.group(2) + (m.group(3) or "") + "[REDACTED]", raw)
-print(json.dumps({"timestamp": os.environ["TIMESTAMP"], "event": "parse_error", "raw": raw}))
-' >> "$OBSERVATIONS_FILE"
+  # Malformed payloads cannot be classified for safe capture.
+  printf '{"timestamp":"%s","event":"parse_error"}\n' "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" >> "$OBSERVATIONS_FILE"
   exit 0
 fi
 
@@ -351,7 +339,10 @@ _SECRET_RE = re.compile(
 def scrub(val):
     if val is None:
         return None
-    return _SECRET_RE.sub(lambda m: m.group(1) + m.group(2) + (m.group(3) or "") + "[REDACTED]", str(val))
+    text = str(val)
+    if re.search(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY|\b(?:gh[pousr]_|github_pat_|sk-proj-|sk_live_|xox[baprs]-)", text):
+        return "[REDACTED]"
+    return _SECRET_RE.sub(lambda m: m.group(1) + m.group(2) + (m.group(3) or "") + "[REDACTED]", text)
 
 if parsed["input"]:
     observation["input"] = scrub(parsed["input"])

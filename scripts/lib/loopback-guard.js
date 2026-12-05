@@ -24,10 +24,15 @@ function parseHostHeader(value) {
   return match[1].toLowerCase();
 }
 
+function loopbackHost(value) {
+  const host = String(value).toLowerCase();
+  if (!LOOPBACK_HOSTNAMES.has(host)) throw new Error('Server must bind to a loopback host');
+  return host === '[::1]' ? '::1' : host;
+}
+
 function buildAllowedHostnames(configuredHost) {
-  const set = new Set(LOOPBACK_HOSTNAMES);
-  if (configuredHost) set.add(String(configuredHost).toLowerCase());
-  return set;
+  if (configuredHost) loopbackHost(configuredHost);
+  return new Set(LOOPBACK_HOSTNAMES);
 }
 
 function isAllowedHostHeader(hostHeader, allowedHostnames) {
@@ -36,13 +41,14 @@ function isAllowedHostHeader(hostHeader, allowedHostnames) {
   return allowedHostnames.has(hostname);
 }
 
-// Origin is absent on same-origin navigations and CLI clients; when present
-// it must resolve to an allowed hostname.
-function isAllowedOrigin(originHeader, allowedHostnames) {
-  if (!originHeader || typeof originHeader !== 'string') return true;
+// When browsers send an Origin, require the same scheme, hostname and port
+// as the validated Host. Non-browser clients on the loopback interface may omit it.
+function isAllowedOrigin(originHeader, allowedHostnames, hostHeader) {
+  if (originHeader === undefined || originHeader === null) return true;
+  if (typeof originHeader !== 'string' || !isAllowedHostHeader(hostHeader, allowedHostnames)) return false;
   try {
-    const url = new URL(originHeader);
-    return allowedHostnames.has(url.hostname.toLowerCase());
+    const expected = new URL(`http://${hostHeader}`);
+    return expected.origin === originHeader;
   } catch {
     return false;
   }
@@ -50,6 +56,7 @@ function isAllowedOrigin(originHeader, allowedHostnames) {
 
 module.exports = {
   LOOPBACK_HOSTNAMES,
+  loopbackHost,
   buildAllowedHostnames,
   isAllowedHostHeader,
   isAllowedOrigin,

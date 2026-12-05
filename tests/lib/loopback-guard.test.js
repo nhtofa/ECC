@@ -74,9 +74,8 @@ function runTests() {
     for (const name of LOOPBACK_HOSTNAMES) assert.ok(set.has(name));
   })) passed++; else failed++;
 
-  if (test('adds the configured host lowercased', () => {
-    const set = buildAllowedHostnames('MyBox.Local');
-    assert.ok(set.has('mybox.local'));
+  if (test('rejects non-loopback bind addresses', () => {
+    assert.throws(() => buildAllowedHostnames('192.0.2.1'), /loopback/);
   })) passed++; else failed++;
 
   console.log('\nisAllowedHostHeader:');
@@ -106,12 +105,14 @@ function runTests() {
   })) passed++; else failed++;
 
   if (test('loopback origins are allowed', () => {
-    assert.strictEqual(isAllowedOrigin('http://127.0.0.1:4517', allowed), true);
-    assert.strictEqual(isAllowedOrigin('http://localhost:4517', allowed), true);
+    assert.strictEqual(isAllowedOrigin('http://127.0.0.1:4517', allowed, '127.0.0.1:4517'), true);
+    assert.strictEqual(isAllowedOrigin('http://localhost:4517', allowed, 'localhost:4517'), true);
   })) passed++; else failed++;
 
   if (test('cross-site origins are rejected', () => {
-    assert.strictEqual(isAllowedOrigin('https://evil.example.com', allowed), false);
+    assert.strictEqual(isAllowedOrigin('https://evil.example.com', allowed, 'localhost:4517'), false);
+    assert.strictEqual(isAllowedOrigin('http://localhost:4518', allowed, 'localhost:4517'), false);
+    assert.strictEqual(isAllowedOrigin('https://localhost:4517', allowed, 'localhost:4517'), false);
   })) passed++; else failed++;
 
   if (test('malformed origins are rejected', () => {

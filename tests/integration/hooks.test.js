@@ -567,37 +567,25 @@ async function runTests() {
     );
 
     const testDir = createTestDir();
-    const configPath = path.join(testDir, 'claude.json');
     const statePath = path.join(testDir, 'mcp-health.json');
-    const serverScript = path.join(testDir, 'broken-mcp.js');
-
     try {
-      fs.writeFileSync(serverScript, 'process.exit(1);\n');
-      fs.writeFileSync(
-        configPath,
-        JSON.stringify({
-          mcpServers: {
-            broken: {
-              command: process.execPath,
-              args: [serverScript]
-            }
-          }
-        })
-      );
+      // An observed MCP transport failure starts the retry backoff.
+      fs.writeFileSync(statePath, JSON.stringify({
+        version: 1, servers: { broken: { status: 'unhealthy', nextRetryAt: Date.now() + 60000 } }
+      }));
 
       const result = await runHookCommand(
         hookCommand,
         { tool_name: 'mcp__broken__search', tool_input: {} },
         {
           CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
-          ECC_MCP_CONFIG_PATH: configPath,
           ECC_MCP_HEALTH_STATE_PATH: statePath,
           ECC_MCP_HEALTH_TIMEOUT_MS: '1000'
         }
       );
 
       assert.strictEqual(result.code, 2, 'Expected unhealthy MCP preflight to block');
-      assert.ok(result.stderr.includes('broken is unavailable'), `Expected health warning, got: ${result.stderr}`);
+      assert.ok(result.stderr.includes('broken is marked unhealthy'), `Expected health warning, got: ${result.stderr}`);
     } finally {
       cleanupTestDir(testDir);
     }

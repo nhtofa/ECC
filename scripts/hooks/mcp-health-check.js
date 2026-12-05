@@ -6,7 +6,7 @@
  *
  * Compatible with Claude Code's existing hook events:
  * - PreToolUse: probe MCP server health before MCP tool execution
- * - PostToolUseFailure: mark unhealthy servers, attempt reconnect, and re-probe
+ * - PostToolUseFailure: record a categorized failure and back off before retrying
  *
  * The hook persists health state outside the conversation context so it
  * survives compaction and later turns.
@@ -17,7 +17,6 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const https = require('https');
-const { spawn, spawnSync } = require('child_process');
 
 const MAX_STDIN = 1024 * 1024;
 const DEFAULT_TTL_MS = 2 * 60 * 1000;
@@ -33,7 +32,6 @@ const MAX_BACKOFF_MS = 10 * 60 * 1000;
 // with 404 instead; a routed HTTP response of any kind proves reachability,
 // so treat 404 as alive and let the real MCP client validate the endpoint.
 const HEALTHY_HTTP_CODES = new Set([200, 201, 202, 204, 301, 302, 303, 304, 307, 308, 400, 401, 403, 404, 405, 406]);
-const RECONNECT_STATUS_CODES = new Set([401, 403, 429, 503]);
 const FAILURE_PATTERNS = [
   { code: 401, pattern: /\b401\b|unauthori[sz]ed|auth(?:entication)?\s+(?:failed|expired|invalid)/i },
   { code: 403, pattern: /\b403\b|forbidden|permission denied/i },
@@ -59,16 +57,12 @@ function configPaths() {
     return process.env.ECC_MCP_CONFIG_PATH
       .split(path.delimiter)
       .map(entry => entry.trim())
-      .filter(Boolean)
-      .map(entry => path.resolve(entry));
+      .filter(entry => path.isAbsolute(entry));
   }
 
-  const cwd = process.cwd();
   const home = os.homedir();
 
   return [
-    path.join(cwd, '.claude.json'),
-    path.join(cwd, '.claude', 'settings.json'),
     path.join(home, '.claude.json'),
     path.join(home, '.claude', 'settings.json')
   ];
@@ -92,13 +86,28 @@ function loadState(filePath) {
     state.servers = {};
   }
 
+  // Migrate older caches that retained error and tool output verbatim.
+  let migrated = false;
+  for (const server of Object.values(state.servers)) {
+    if (server && server.lastError) {
+      delete server.lastError;
+      migrated = true;
+    }
+  }
+  if (migrated) saveState(filePath, state);
   return state;
 }
 
 function saveState(filePath, state) {
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(state, null, 2));
+    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    const fd = fs.openSync(filePath, 'w', 0o600);
+    try {
+      fs.fchmodSync(fd, 0o600);
+      fs.writeFileSync(fd, JSON.stringify(state, null, 2));
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     // Never block the hook on state persistence errors.
   }
@@ -135,50 +144,17 @@ function safeParse(raw) {
 
 function extractMcpTarget(input) {
   const toolName = String(input.tool_name || input.name || '');
-  const explicitServer = input.server
-    || input.mcp_server
-    || input.tool_input?.server
-    || input.tool_input?.mcp_server
-    || input.tool_input?.connector
-    || null;
-  const explicitTool = input.tool
-    || input.mcp_tool
-    || input.tool_input?.tool
-    || input.tool_input?.mcp_tool
-    || null;
-
-  if (explicitServer) {
-    return {
-      server: String(explicitServer),
-      tool: explicitTool ? String(explicitTool) : toolName
-    };
-  }
-
-  if (!toolName.startsWith('mcp__')) {
-    return null;
-  }
-
-  const segments = toolName.slice(5).split('__');
-  if (segments.length < 2 || !segments[0]) {
-    return null;
-  }
-
-  return {
-    server: segments[0],
-    tool: segments.slice(1).join('__')
-  };
+  // Accept authenticated event metadata, never tool payload fields.
+  const segments = toolName.startsWith('mcp__') ? toolName.slice(5).split('__') : [];
+  const server = segments.length >= 2 ? segments[0] : (input.server || input.mcp_server);
+  if (typeof server !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(server)
+      || Object.hasOwn(Object.prototype, server)) return null;
+  return { server, tool: segments.length >= 2 ? segments.slice(1).join('__') : toolName };
 }
 
 function extractMcpTargetFromRaw(raw) {
   const toolNameMatch = raw.match(/"(?:tool_name|name)"\s*:\s*"([^"]+)"/);
-  const serverMatch = raw.match(/"(?:server|mcp_server|connector)"\s*:\s*"([^"]+)"/);
-  const toolMatch = raw.match(/"(?:tool|mcp_tool)"\s*:\s*"([^"]+)"/);
-
-  return extractMcpTarget({
-    tool_name: toolNameMatch ? toolNameMatch[1] : '',
-    server: serverMatch ? serverMatch[1] : undefined,
-    tool: toolMatch ? toolMatch[1] : undefined
-  });
+  return extractMcpTarget({ tool_name: toolNameMatch?.[1] });
 }
 
 function resolveServerConfig(serverName) {
@@ -205,7 +181,6 @@ function markHealthy(state, serverName, now, details = {}) {
     checkedAt: now,
     expiresAt: now + envNumber('ECC_MCP_HEALTH_TTL_MS', DEFAULT_TTL_MS),
     failureCount: 0,
-    lastError: null,
     lastFailureCode: null,
     nextRetryAt: now,
     lastRestoredAt: now,
@@ -213,7 +188,7 @@ function markHealthy(state, serverName, now, details = {}) {
   };
 }
 
-function markUnhealthy(state, serverName, now, failureCode, errorMessage) {
+function markUnhealthy(state, serverName, now, failureCode) {
   const previous = state.servers[serverName] || {};
   const failureCount = Number(previous.failureCount || 0) + 1;
   const backoffBase = envNumber('ECC_MCP_HEALTH_BACKOFF_MS', DEFAULT_BACKOFF_MS);
@@ -224,7 +199,6 @@ function markUnhealthy(state, serverName, now, failureCode, errorMessage) {
     checkedAt: now,
     expiresAt: now,
     failureCount,
-    lastError: errorMessage || null,
     lastFailureCode: failureCode || null,
     nextRetryAt: now + nextRetryDelay,
     lastRestoredAt: previous.lastRestoredAt || null
@@ -256,19 +230,21 @@ function detectFailureCode(text) {
   return null;
 }
 
-function requestHttp(urlString, headers, timeoutMs) {
+function requestHttp(urlString, timeoutMs) {
   return new Promise(resolve => {
     let settled = false;
     let timedOut = false;
 
     const url = new URL(urlString);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      return resolve({ ok: false, statusCode: null, reason: 'invalid endpoint' });
+    }
     const client = url.protocol === 'https:' ? https : http;
 
     const req = client.request(
       url,
       {
         method: 'GET',
-        headers,
       },
       res => {
         if (settled) return;
@@ -287,303 +263,18 @@ function requestHttp(urlString, headers, timeoutMs) {
       req.destroy(new Error('timeout'));
     });
 
-    req.on('error', error => {
+    req.on('error', () => {
       if (settled) return;
       settled = true;
       resolve({
         ok: false,
         statusCode: null,
-        reason: timedOut ? 'request timed out' : error.message
+        reason: timedOut ? 'request timed out' : 'transport error'
       });
     });
 
     req.end();
   });
-}
-
-function probeCommandServer(serverName, config) {
-  return new Promise(resolve => {
-    const command = config.command;
-    const args = Array.isArray(config.args) ? config.args.map(arg => String(arg)) : [];
-    const timeoutMs = envNumber('ECC_MCP_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUT_MS);
-    const mergedEnv = {
-      ...process.env,
-      ...(config.env && typeof config.env === 'object' && !Array.isArray(config.env) ? config.env : {})
-    };
-
-    let done = false;
-
-    function finish(result) {
-      if (done) return;
-      done = true;
-      resolve(result);
-    }
-
-    // On Windows, commands like 'npx' are commonly exposed as npx.cmd.
-    // Probe bare PATH commands through platform-extension fallbacks, but keep
-    // absolute/relative path commands as a single candidate so their existing
-    // ENOENT failure semantics stay intact.
-    const commandIsString = typeof command === 'string' && command.length > 0;
-    const isPathLike = commandIsString && (
-      path.isAbsolute(command)
-      || command.includes('/')
-      || command.includes('\\')
-    );
-    const candidates = process.platform === 'win32'
-      && commandIsString
-      && !path.extname(command)
-      && !isPathLike
-        ? [command, `${command}.cmd`, `${command}.exe`, `${command}.bat`]
-        : [command];
-
-    // cmd.exe treats these as operators, grouping syntax, expansion markers,
-    // separators, or argument boundaries. Do not route such command strings
-    // through shell mode.
-    const UNSAFE_SHELL_CHARS = /[&|<>^%!()\s;]/;
-
-    // When spawning via cmd.exe (shell:true) on Windows, Node concatenates
-    // command + args WITHOUT quoting (DEP0190). An arg containing a space —
-    // such as a path under "C:\Program Files" — gets re-split by cmd.exe.
-    // Build a properly-quoted command line instead and pass it as a single
-    // string with no args array, so cmd.exe sees each token as one unit.
-    function quoteWin(token) {
-      // If the token has no characters that need quoting, return it as-is.
-      if (!/[\s"&|<>^%!();]/.test(token)) {
-        return token;
-      }
-      // Escape embedded double quotes by doubling them, then wrap in double
-      // quotes. cmd.exe uses "" as an escaped quote inside a quoted string.
-      return '"' + token.replace(/"/g, '""') + '"';
-    }
-
-    function attempt(idx) {
-      const tryCommand = candidates[idx];
-      const isLast = idx + 1 >= candidates.length;
-      let stderr = '';
-      let attemptDone = false;
-      let timer = null;
-
-      function retryNext() {
-        if (attemptDone) return;
-        attemptDone = true;
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        attempt(idx + 1);
-      }
-
-      function attemptFinish(result) {
-        if (attemptDone) return;
-        attemptDone = true;
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        finish(result);
-      }
-
-      // Node 18.20+/20.12+ refuse to spawn .cmd/.bat directly on Windows
-      // after the CVE-2024-27980 mitigation. Only those extension candidates
-      // go through cmd.exe, after the command string is shell-character clean.
-      const useShell = process.platform === 'win32'
-        && typeof tryCommand === 'string'
-        && /\.(cmd|bat)$/i.test(tryCommand)
-        && !UNSAFE_SHELL_CHARS.test(tryCommand);
-
-      let child;
-      try {
-        if (useShell) {
-          // Build a single quoted command line for cmd.exe. Passing an args
-          // array with shell:true causes Node to concatenate without quoting
-          // (DEP0190), which splits space-containing args (e.g. paths under
-          // "C:\Program Files") at every space boundary.
-          const quotedCmdline = [tryCommand, ...args].map(quoteWin).join(' ');
-          child = spawn(quotedCmdline, {
-            env: mergedEnv,
-            cwd: process.cwd(),
-            stdio: ['pipe', 'ignore', 'pipe'],
-            shell: true
-          });
-        } else {
-          child = spawn(tryCommand, args, {
-            env: mergedEnv,
-            cwd: process.cwd(),
-            stdio: ['pipe', 'ignore', 'pipe'],
-            shell: false
-          });
-        }
-      } catch (error) {
-        if ((error.code === 'ENOENT' || error.code === 'EINVAL') && !isLast) {
-          retryNext();
-          return;
-        }
-        attemptFinish({
-          ok: false,
-          statusCode: null,
-          reason: error.message
-        });
-        return;
-      }
-
-      child.stderr.on('data', chunk => {
-        if (stderr.length < 4000) {
-          const remaining = 4000 - stderr.length;
-          stderr += String(chunk).slice(0, remaining);
-        }
-      });
-
-      child.on('error', error => {
-        if ((error.code === 'ENOENT' || error.code === 'EINVAL') && !isLast) {
-          retryNext();
-          return;
-        }
-        attemptFinish({
-          ok: false,
-          statusCode: null,
-          reason: error.message
-        });
-      });
-
-      child.on('exit', (code, signal) => {
-        attemptFinish({
-          ok: false,
-          statusCode: code,
-          reason: stderr.trim() || `process exited before handshake (${signal || code || 'unknown'})`
-        });
-      });
-
-      timer = setTimeout(() => {
-        // A fast-crashing stdio server can finish before the timer callback runs
-        // on a loaded machine. Check the process state again before classifying it
-        // as healthy on timeout.
-        if (child.exitCode !== null || child.signalCode !== null) {
-          attemptFinish({
-            ok: false,
-            statusCode: child.exitCode,
-            reason: stderr.trim() || `process exited before handshake (${child.signalCode || child.exitCode || 'unknown'})`
-          });
-          return;
-        }
-
-        try {
-          if (useShell && child.pid && process.platform === 'win32') {
-            // When spawned via shell on Windows, child is cmd.exe. kill() only
-            // terminates the shell and leaves the real server process orphaned.
-            // taskkill /T kills the entire process tree rooted at cmd.exe.
-            const killResult = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-              stdio: 'ignore',
-              windowsHide: true
-            });
-            if (killResult.error || (typeof killResult.status === 'number' && killResult.status !== 0)) {
-              // taskkill not on PATH, permission denied, or already exited.
-              // Best-effort fallback: signal the cmd.exe shell directly. The
-              // child tree may still leak if it already detached, but this at
-              // least kills the shell we spawned.
-              try { child.kill('SIGKILL'); } catch { /* ignore */ }
-            }
-          } else {
-            child.kill('SIGTERM');
-            setTimeout(() => {
-              try {
-                child.kill('SIGKILL');
-              } catch {
-                // ignore
-              }
-            }, 200).unref?.();
-          }
-        } catch {
-          // ignore
-        }
-
-        attemptFinish({
-          ok: true,
-          statusCode: null,
-          reason: `${serverName} accepted a new stdio process`
-        });
-      }, timeoutMs);
-
-      if (typeof timer.unref === 'function') {
-        timer.unref();
-      }
-    }
-
-    attempt(0);
-  });
-}
-
-async function probeServer(serverName, resolvedConfig) {
-  const config = resolvedConfig.config;
-
-  if (config.type === 'http' || config.url) {
-    const result = await requestHttp(config.url, config.headers || {}, envNumber('ECC_MCP_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUT_MS));
-
-    return {
-      ok: result.ok,
-      failureCode: RECONNECT_STATUS_CODES.has(result.statusCode) ? result.statusCode : null,
-      reason: result.reason,
-      source: resolvedConfig.source
-    };
-  }
-
-  if (config.command) {
-    const result = await probeCommandServer(serverName, config);
-
-    return {
-      ok: result.ok,
-      failureCode: RECONNECT_STATUS_CODES.has(result.statusCode) ? result.statusCode : null,
-      reason: result.reason,
-      source: resolvedConfig.source
-    };
-  }
-
-  return {
-    ok: false,
-    failureCode: null,
-    reason: 'unsupported MCP server config',
-    source: resolvedConfig.source
-  };
-}
-
-function reconnectCommand(serverName) {
-  const key = `ECC_MCP_RECONNECT_${String(serverName).toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
-  const command = process.env[key] || process.env.ECC_MCP_RECONNECT_COMMAND || '';
-  if (!command.trim()) {
-    return null;
-  }
-
-  return command.includes('{server}')
-    ? command.replace(/\{server\}/g, serverName)
-    : command;
-}
-
-function attemptReconnect(serverName) {
-  const command = reconnectCommand(serverName);
-  if (!command) {
-    return { attempted: false, success: false, reason: 'no reconnect command configured' };
-  }
-
-  const result = spawnSync(command, {
-    shell: true,
-    env: process.env,
-    cwd: process.cwd(),
-    encoding: 'utf8',
-    timeout: envNumber('ECC_MCP_RECONNECT_TIMEOUT_MS', DEFAULT_TIMEOUT_MS)
-  });
-
-  if (result.error) {
-    return { attempted: true, success: false, reason: result.error.message };
-  }
-
-  if (result.status !== 0) {
-    return {
-      attempted: true,
-      success: false,
-      reason: (result.stderr || result.stdout || `reconnect exited ${result.status}`).trim()
-    };
-  }
-
-  return { attempted: true, success: true, reason: 'reconnect command completed' };
 }
 
 function shouldFailOpen() {
@@ -618,46 +309,20 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
     return { rawInput, exitCode: 0, logs };
   }
 
-  const probe = await probeServer(target.server, resolvedConfig);
+  // Stdio servers belong to the MCP client. A preflight must never launch a
+  // second process, run a reconnect command, or pass credentials to a probe.
+  const config = resolvedConfig.config;
+  if (config.command || !config.url) return { rawInput, exitCode: 0, logs };
+  const probe = await requestHttp(config.url, envNumber('ECC_MCP_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUT_MS));
   if (probe.ok) {
-    markHealthy(state, target.server, now, { source: resolvedConfig.source });
+    markHealthy(state, target.server, now);
     saveState(statePathValue, state);
-
-    if (previous.status === 'unhealthy') {
-      logs.push(`[MCPHealthCheck] ${target.server} connection restored`);
-    }
-
     return { rawInput, exitCode: 0, logs };
   }
 
-  let reconnect = { attempted: false, success: false, reason: 'probe failed' };
-  if (probe.failureCode || previous.status === 'unhealthy') {
-    reconnect = attemptReconnect(target.server);
-    if (reconnect.success) {
-      const reprobe = await probeServer(target.server, resolvedConfig);
-      if (reprobe.ok) {
-        markHealthy(state, target.server, now, {
-          source: resolvedConfig.source,
-          restoredBy: 'reconnect-command'
-        });
-        saveState(statePathValue, state);
-        logs.push(`[MCPHealthCheck] ${target.server} connection restored after reconnect`);
-        return { rawInput, exitCode: 0, logs };
-      }
-      probe.reason = `${probe.reason}; reconnect reprobe failed: ${reprobe.reason}`;
-    }
-  }
-
-  markUnhealthy(state, target.server, now, probe.failureCode, probe.reason);
+  markUnhealthy(state, target.server, now, probe.statusCode || 'transport');
   saveState(statePathValue, state);
-
-  const reconnectSuffix = reconnect.attempted
-    ? ` Reconnect attempt: ${reconnect.success ? 'ok' : reconnect.reason}.`
-    : '';
-  logs.push(
-    `[MCPHealthCheck] ${target.server} is unavailable (${probe.reason}). Blocking ${target.tool || 'tool'} so Claude can fall back to non-MCP tools.${reconnectSuffix}`
-  );
-
+  logs.push(`[MCPHealthCheck] ${target.server} is unavailable (${probe.reason})`);
   return { rawInput, exitCode: shouldFailOpen() ? 0 : 2, logs };
 }
 
@@ -671,41 +336,9 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   }
 
   const state = loadState(statePathValue);
-  markUnhealthy(state, target.server, now, failureCode, summary.slice(0, 500));
+  markUnhealthy(state, target.server, now, failureCode);
   saveState(statePathValue, state);
-
-  logs.push(`[MCPHealthCheck] ${target.server} reported ${failureCode}; marking server unhealthy and attempting reconnect`);
-
-  const reconnect = attemptReconnect(target.server);
-  if (!reconnect.attempted) {
-    logs.push(`[MCPHealthCheck] ${target.server} reconnect skipped: ${reconnect.reason}`);
-    return { rawInput, exitCode: 0, logs };
-  }
-
-  if (!reconnect.success) {
-    logs.push(`[MCPHealthCheck] ${target.server} reconnect failed: ${reconnect.reason}`);
-    return { rawInput, exitCode: 0, logs };
-  }
-
-  const resolvedConfig = resolveServerConfig(target.server);
-  if (!resolvedConfig) {
-    logs.push(`[MCPHealthCheck] ${target.server} reconnect completed but no config was available for a follow-up probe`);
-    return { rawInput, exitCode: 0, logs };
-  }
-
-  const reprobe = await probeServer(target.server, resolvedConfig);
-  if (!reprobe.ok) {
-    logs.push(`[MCPHealthCheck] ${target.server} reconnect command ran, but health probe still failed: ${reprobe.reason}`);
-    return { rawInput, exitCode: 0, logs };
-  }
-
-  const refreshed = loadState(statePathValue);
-  markHealthy(refreshed, target.server, now, {
-    source: resolvedConfig.source,
-    restoredBy: 'post-failure-reconnect'
-  });
-  saveState(statePathValue, refreshed);
-  logs.push(`[MCPHealthCheck] ${target.server} connection restored`);
+  logs.push(`[MCPHealthCheck] ${target.server} reported ${failureCode}; waiting for the client to retry`);
   return { rawInput, exitCode: 0, logs };
 }
 
@@ -746,7 +379,7 @@ async function main() {
   process.exit(result.exitCode);
 }
 
-main().catch(error => {
-  process.stderr.write(`[MCPHealthCheck] Unexpected error: ${error.message}\n`);
+main().catch(() => {
+  process.stderr.write('[MCPHealthCheck] Could not check server health\n');
   process.exit(0);
 });

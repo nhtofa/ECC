@@ -108,14 +108,14 @@ const timeoutHandlers = handlers.filter(body =>
   body.includes('[observe] SIGALRM timeout')
 );
 
-test('observe.sh defines at least two _clv2_bail timeout handlers', () => {
+test('observe.sh guards the observation content writer with a timeout', () => {
   assert.ok(
-    handlers.length >= 2,
-    `expected >= 2 _clv2_bail handlers, found ${handlers.length}`
+    handlers.length >= 1,
+    `expected >= 1 _clv2_bail handlers, found ${handlers.length}`
   );
   assert.ok(
-    timeoutHandlers.length >= 2,
-    `expected >= 2 handlers carrying the [observe] SIGALRM timeout marker, found ${timeoutHandlers.length}`
+    timeoutHandlers.length >= 1,
+    `expected >= 1 handlers carrying the [observe] SIGALRM timeout marker, found ${timeoutHandlers.length}`
   );
 });
 

@@ -634,7 +634,7 @@ if (
       const result = runNode(mergeMcpConfigScript, [configPath, '--dry-run'], deterministicPackageEnv);
 
       assert.strictEqual(result.status, 0, `${result.stdout}\n${result.stderr}`);
-      assert.match(result.stdout, /Package manager: npm \(exec: npx\)/);
+      assert.match(result.stdout, /MCP client provisioning/);
       assert.match(result.stdout, /\[add\] mcp_servers\.chrome-devtools/);
       assert.match(result.stdout, /\[mcp_servers\.chrome-devtools\]/);
       assert.match(result.stdout, /Dry run/);
@@ -662,8 +662,8 @@ if (
 
       const merged = fs.readFileSync(configPath, 'utf8');
       const parsed = TOML.parse(merged);
-      assert.strictEqual(parsed.mcp_servers['chrome-devtools'].command, 'npx');
-      assert.deepStrictEqual(parsed.mcp_servers['chrome-devtools'].args, ['chrome-devtools-mcp@latest']);
+      assert.strictEqual(parsed.mcp_servers['chrome-devtools'].command, 'chrome-devtools-mcp');
+      assert.strictEqual(parsed.mcp_servers['chrome-devtools'].args, undefined);
       assert.strictEqual(parsed.mcp_servers['chrome-devtools'].startup_timeout_sec, 30);
       // No retired server may be (re-)emitted — exa's url form broke Codex (#2224).
       assert.strictEqual(parsed.mcp_servers.exa, undefined);
@@ -710,7 +710,7 @@ if (
       assert.doesNotMatch(updated, /url = "https:\/\/mcp\.exa\.ai\/mcp"/);
       // User-managed servers are untouched; current default is added.
       assert.strictEqual(parsed.mcp_servers.github.command, 'npx');
-      assert.strictEqual(parsed.mcp_servers['chrome-devtools'].command, 'npx');
+      assert.strictEqual(parsed.mcp_servers['chrome-devtools'].command, 'chrome-devtools-mcp');
 
       // Re-running must not re-introduce the invalid entry.
       const second = runNode(mergeMcpConfigScript, [configPath], deterministicPackageEnv);

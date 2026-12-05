@@ -38,36 +38,34 @@ persistent_instructions = "Follow project AGENTS.md guidelines. Use available MC
 # MCP servers
 # Keep the default project set lean. API-backed servers inherit credentials from
 # the launching environment or can be supplied by a user-level ~/.codex/config.toml.
+# Install the integrity-locked local clients before enabling this config.
+# See mcp-configs/locked-clients/README.md.
 [mcp_servers.github]
-command = "npx"
-args = ["-y", "@modelcontextprotocol/server-github"]
+url = "https://api.githubcopilot.com/mcp/"
+bearer_token_env_var = "GITHUB_MCP_TOKEN"
+enabled = false
 startup_timeout_sec = 30
 
 [mcp_servers.context7]
-command = "npx"
-# Canonical Codex section name is `context7`; the package itself remains
-# `@upstash/context7-mcp`.
-args = ["-y", "@upstash/context7-mcp@latest"]
+command = "context7-mcp"
 startup_timeout_sec = 30
 
 [mcp_servers.exa]
-command = "npx"
-args = ["-y", "mcp-remote", "https://mcp.exa.ai/mcp"]
+command = "mcp-remote"
+args = ["https://mcp.exa.ai/mcp"]
 startup_timeout_sec = 30
 
 [mcp_servers.memory]
-command = "npx"
-args = ["-y", "@modelcontextprotocol/server-memory"]
+command = "mcp-server-memory"
 startup_timeout_sec = 30
 
 [mcp_servers.playwright]
-command = "npx"
-args = ["-y", "@playwright/mcp@latest", "--extension"]
+command = "playwright-mcp"
+args = ["--extension"]
 startup_timeout_sec = 30
 
 [mcp_servers.sequential-thinking]
-command = "npx"
-args = ["-y", "@modelcontextprotocol/server-sequential-thinking"]
+command = "mcp-server-sequential-thinking"
 startup_timeout_sec = 30
 
 # Additional MCP servers (uncomment as needed):

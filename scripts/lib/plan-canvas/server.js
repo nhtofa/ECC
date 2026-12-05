@@ -532,7 +532,7 @@ function createPlanCanvasServer({
     if (!isAllowedHostHeader(req.headers.host, allowedHostnames)) {
       return sendJson(res, 403, { error: 'forbidden host header' });
     }
-    if (!isAllowedOrigin(req.headers.origin, allowedHostnames)) {
+    if (!isAllowedOrigin(req.headers.origin, allowedHostnames, req.headers.host)) {
       return sendJson(res, 403, { error: 'forbidden origin' });
     }
     const url = new URL(req.url, `http://${req.headers.host}`);

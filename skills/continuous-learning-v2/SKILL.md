@@ -13,6 +13,15 @@ An advanced learning system that turns your Claude Code sessions into reusable k
 
 **v2.1** adds **project-scoped instincts** — React patterns stay in your React project, Python conventions stay in your Python project, and universal patterns (like "always validate input") are shared globally.
 
+## Observation privacy
+
+Interactive hooks record tool, event, session and project metadata by default. Set
+`ECC_SKIP_OBSERVE=1` to stop observations. Set `ECC_OBSERVE_CONTENT=1` only when
+file content may be stored locally. This adds excerpts for Read, Edit and Write
+on eligible paths. Sensitive filenames are skipped. Review existing
+`observations.jsonl` and `observations.archive/` before sharing a backup. The
+next active session rotates older logs and expires archives older than 30 days.
+
 ## When to Activate
 
 - Setting up automatic learning from Claude Code sessions

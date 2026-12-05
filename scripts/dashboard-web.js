@@ -868,7 +868,7 @@ function createDashboardServer({
     if (!isAllowedHostHeader(req.headers.host, allowedHostnames)) {
       return sendJson(res, 421, { error: 'Misdirected request' });
     }
-    if (!isAllowedOrigin(req.headers.origin, allowedHostnames)) {
+    if (!isAllowedOrigin(req.headers.origin, allowedHostnames, req.headers.host)) {
       return sendJson(res, 403, { error: 'Forbidden origin' });
     }
 

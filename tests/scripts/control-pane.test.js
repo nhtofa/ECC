@@ -453,17 +453,14 @@ async function runTests() {
 
       // Origin is optional; absence is allowed for non-browser clients.
       assert.strictEqual(isAllowedOrigin(undefined, allowed), true);
-      assert.strictEqual(isAllowedOrigin('', allowed), true);
-      assert.strictEqual(isAllowedOrigin('http://127.0.0.1:8765', allowed), true);
-      assert.strictEqual(isAllowedOrigin('http://localhost', allowed), true);
+      assert.strictEqual(isAllowedOrigin('', allowed), false);
+      assert.strictEqual(isAllowedOrigin('http://127.0.0.1:8765', allowed, '127.0.0.1:8765'), true);
+      assert.strictEqual(isAllowedOrigin('http://localhost', allowed, 'localhost'), true);
       assert.strictEqual(isAllowedOrigin('http://attacker.example.com', allowed), false);
       assert.strictEqual(isAllowedOrigin('not-a-url', allowed), false);
 
-      // A non-default configured host should still admit loopback variants.
-      const lan = buildAllowedHostnames('192.168.1.10');
-      assert.strictEqual(isAllowedHostHeader('192.168.1.10:8765', lan), true);
-      assert.strictEqual(isAllowedHostHeader('127.0.0.1:8765', lan), true);
-      assert.strictEqual(isAllowedHostHeader('attacker.example.com:8765', lan), false);
+      assert.throws(() => buildAllowedHostnames('192.168.1.10'), /loopback/);
+      assert.throws(() => createControlPaneServer({ host: '0.0.0.0' }), /loopback/);
     })
   )
     passed++;

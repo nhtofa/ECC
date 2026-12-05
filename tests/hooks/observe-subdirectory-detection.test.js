@@ -86,10 +86,10 @@ function gitInit(dir) {
   assert.strictEqual(commitResult.status, 0, commitResult.stderr);
 }
 
-function runObserve({ homeDir, cwd, args = ['post'], extraEnv = {} }) {
+function runObserve({ homeDir, cwd, args = ['post'], extraEnv = {}, filePath = 'README.md' }) {
   const payload = JSON.stringify({
     tool_name: 'Read',
-    tool_input: { file_path: 'README.md' },
+    tool_input: { file_path: filePath },
     tool_response: 'ok',
     session_id: 'session-subdir-test',
     cwd,
@@ -101,6 +101,7 @@ function runObserve({ homeDir, cwd, args = ['post'], extraEnv = {} }) {
     input: payload,
     env: {
       ...process.env,
+      XDG_DATA_HOME: '',
       HOME: homeDir,
       USERPROFILE: homeDir,
       CLAUDE_PROJECT_DIR: '',
@@ -243,7 +244,26 @@ test('observe.sh falls back to CLAUDE_HOOK_EVENT_NAME when no phase argument is 
       'tool_start',
       'manual PreToolUse installs without argv should record tool_start'
     );
-    assert.ok(Object.prototype.hasOwnProperty.call(observation, 'input'));
+    assert.ok(!Object.prototype.hasOwnProperty.call(observation, 'input'));
+    assert.ok(!fs.readFileSync(observationsPath, 'utf8').includes('README.md'));
+    if (process.platform !== 'win32') assert.strictEqual(fs.statSync(observationsPath).mode & 0o777, 0o600);
+    const opted = runObserve({ homeDir, cwd: repoDir, args: ['pre'], extraEnv: { ECC_OBSERVE_CONTENT: '1' } });
+    assert.strictEqual(opted.status, 0, opted.stderr);
+    const latest = JSON.parse(fs.readFileSync(observationsPath, 'utf8').trim().split('\n').pop());
+    assert.ok(latest.input.includes('README.md'));
+    const sensitive = runObserve({ homeDir, cwd: repoDir, args: ['pre'], filePath: '.env.local',
+      extraEnv: { ECC_OBSERVE_CONTENT: '1' } });
+    assert.strictEqual(sensitive.status, 0, sensitive.stderr);
+    const final = JSON.parse(fs.readFileSync(observationsPath, 'utf8').trim().split('\n').pop());
+    assert.strictEqual(final.input, undefined);
+
+    const expired = new Date(Date.now() - 32 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(observationsPath, expired, expired);
+    fs.utimesSync(path.join(projectDir, '.last-purge'), expired, expired);
+    const next = runObserve({ homeDir, cwd: repoDir });
+    assert.strictEqual(next.status, 0, next.stderr);
+    assert.strictEqual(fs.readFileSync(observationsPath, 'utf8').trim().split('\n').length, 1);
+    assert.deepStrictEqual(fs.readdirSync(path.join(projectDir, 'observations.archive')), []);
     assert.ok(!Object.prototype.hasOwnProperty.call(observation, 'output'));
   } finally {
     cleanupDir(testRoot);
