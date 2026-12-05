@@ -45,6 +45,11 @@ function looksLikeSecretValue(value) {
 // Redact secret values from a command arg vector: any token that looks like a
 // credential, or any token that immediately follows a secret-named flag. The
 // flag names themselves are preserved so the command shape stays legible.
+function sensitiveFlag(flag) {
+  const name = flag.replace(/^--?/, '').replace(/([a-z])([A-Z])/g, '$1-$2');
+  return SECRET_FLAG_PATTERN.test(name) || /^(?:H|header|headers|cookie|proxy-header|user|proxy-user)$/i.test(name);
+}
+
 function redactArgs(args) {
   const list = Array.isArray(args) ? args : [];
   const result = [];
@@ -57,7 +62,7 @@ function redactArgs(args) {
 
     // Inline form: --flag=secret
     const inlineMatch = current.match(/^(--?[A-Za-z0-9_-]+)=(.+)$/);
-    if (inlineMatch && (SECRET_FLAG_PATTERN.test(inlineMatch[1].replace(/^--?/, '')) || looksLikeSecretValue(inlineMatch[2]))) {
+    if (inlineMatch && (sensitiveFlag(inlineMatch[1]) || looksLikeSecretValue(inlineMatch[2]))) {
       result.push(`${inlineMatch[1]}=${REDACTED}`);
       continue;
     }
@@ -65,28 +70,44 @@ function redactArgs(args) {
     const previous = index > 0 ? list[index - 1] : null;
     const followsSecretFlag = typeof previous === 'string'
       && /^--?[A-Za-z0-9_-]+$/.test(previous)
-      && SECRET_FLAG_PATTERN.test(previous.replace(/^--?/, ''));
+      && sensitiveFlag(previous);
 
-    if (followsSecretFlag || looksLikeSecretValue(current)) {
+    if (followsSecretFlag || looksLikeSecretValue(current)
+        || /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:/i.test(current)
+        || /^-H.+/.test(current)) {
       result.push(REDACTED);
       continue;
     }
 
-    result.push(current);
+    if (inlineMatch && /^https?:\/\//i.test(inlineMatch[2])) {
+      result.push(inlineMatch[1] + '=' + redactUrl(inlineMatch[2]));
+    } else {
+      result.push(/^https?:\/\//i.test(current) ? redactUrl(current) : current);
+    }
   }
 
   return result;
 }
 
-// Redact embedded credentials in a server URL (userinfo + token query params).
+// Strip credential-bearing components from HTTP endpoints before reporting them.
 function redactUrl(url) {
   if (typeof url !== 'string' || url.length === 0) {
     return url;
   }
 
-  let safe = url.replace(/\/\/[^/@]+@/, `//${REDACTED}@`);
-  safe = safe.replace(/([?&](?:token|key|api[_-]?key|access[_-]?token|secret)=)[^&]+/gi, `$1${REDACTED}`);
-  return safe;
+  // Keep the endpoint identity, while removing signed paths, query values and fragments.
+  let endpoint;
+  try {
+    endpoint = new URL(url);
+  } catch {
+    return REDACTED;
+  }
+  if (!['https:', 'http:'].includes(endpoint.protocol)) return REDACTED;
+  const authority = endpoint.username || endpoint.password ? REDACTED + '@' : '';
+  const pathname = /^\/(?:mcp|sse)?\/?$/i.test(endpoint.pathname) ? endpoint.pathname : '/' + REDACTED;
+  if (!authority && !endpoint.search && !endpoint.hash && pathname === endpoint.pathname) return url;
+  return endpoint.protocol + '//' + authority + endpoint.host + pathname
+    + (endpoint.search ? '?' + REDACTED : '') + (endpoint.hash ? '#' + REDACTED : '');
 }
 
 function isObject(value) {

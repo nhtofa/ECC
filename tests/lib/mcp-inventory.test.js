@@ -97,6 +97,17 @@ test('redactArgs strips secrets in args (value, --flag value, --flag=value forms
   assert.ok(out.includes('--modelApiKey'), 'must keep the flag name itself');
 });
 
+test('inventory omits authenticated header, URL and endpoint values', () => {
+  const marker = 'demo.local.value';
+  const record = normalizeServerEntry({
+    name: 'local-demo', command: 'node',
+    args: ['--header', 'Authorization: Bearer ' + marker, '--modelApiKey=' + marker,
+      '--url=https://example.com/private/' + marker + '?signed=' + marker],
+  });
+  assert.ok(!JSON.stringify(record).includes(marker));
+  assert.ok(!redactUrl('https://example.com/sse?custom=' + marker + '#' + marker).includes(marker));
+});
+
 test('redactUrl strips userinfo and token query params', () => {
   assert.strictEqual(redactUrl('https://user:pass@mcp.example.com/sse'), 'https://***@mcp.example.com/sse');
   assert.ok(!redactUrl('https://mcp.example.com/sse?token=ghp_FAKEFAKEFAKEFAKEFAKE').includes('ghp_abcdef'));
